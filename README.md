@@ -76,10 +76,11 @@ Errors: 400 for a missing or malformed body field, 401 `invalid_access_token`, 4
 ```js
 const ACTIONS = {
   rotate: 0.3,
+  "delete": 0.5,
 };
 ```
 
-Change prices and add purchases there. The page's `metadata.action` and the amount it charges must match.
+Those two are the only paid actions. Change prices there if they ever change. The page's `metadata.action` and the amount it charges must match.
 
 ## Notes
 
