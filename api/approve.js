@@ -1,53 +1,24 @@
-// POST /api/approve  { paymentId }
-// Server-side approval step of the Pi payment flow.
-// The Pi API key is read only from process.env.PI_API_KEY and is never returned or logged.
+// POST /api/approve  { accessToken, paymentId }
+// Server-side approval. The payment is read back from Pi and checked against the
+// signed-in player, the action in its metadata and the price we charge before approving.
 
-const PI_API = "https://api.minepi.com/v2";
-const ALLOWED_ORIGIN = "https://yousifyacoub14.github.io";
-
-function setCors(res) {
-  res.setHeader("Access-Control-Allow-Origin", ALLOWED_ORIGIN);
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "content-type");
-  res.setHeader("Vary", "Origin");
-}
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    if (req.body && typeof req.body === "object") return resolve(req.body);
-    let raw = "";
-    req.on("data", (chunk) => {
-      raw += chunk;
-      if (raw.length > 1000000) reject(new Error("body_too_large"));
-    });
-    req.on("end", () => {
-      if (!raw) return resolve({});
-      try {
-        resolve(JSON.parse(raw));
-      } catch (err) {
-        reject(new Error("invalid_json"));
-      }
-    });
-    req.on("error", () => reject(new Error("body_read_failed")));
-  });
-}
-
-function shortDetail(text) {
-  try {
-    const parsed = JSON.parse(text);
-    const msg = parsed.error || parsed.message || text;
-    return String(msg).slice(0, 200);
-  } catch (err) {
-    return String(text).slice(0, 200);
-  }
-}
+const {
+  setCors,
+  readBody,
+  shortDetail,
+  apiKey,
+  piRequest,
+  verifyAccessToken,
+  readCredentials,
+  checkPayment,
+} = require("../lib/pi");
 
 module.exports = async (req, res) => {
   setCors(res);
   if (req.method === "OPTIONS") return res.status(204).end();
   if (req.method !== "POST") return res.status(405).json({ error: "method_not_allowed" });
 
-  const key = process.env.PI_API_KEY;
+  const key = apiKey();
   if (!key) return res.status(500).json({ error: "missing_api_key" });
 
   let body;
@@ -57,24 +28,54 @@ module.exports = async (req, res) => {
     return res.status(400).json({ error: err.message });
   }
 
-  const paymentId = body && body.paymentId;
-  if (!paymentId || typeof paymentId !== "string") {
-    return res.status(400).json({ error: "missing_payment_id" });
-  }
+  const credentials = readCredentials(body);
+  if (credentials.error) return res.status(400).json({ error: credentials.error });
 
+  let uid;
   try {
-    const upstream = await fetch(
-      PI_API + "/payments/" + encodeURIComponent(paymentId) + "/approve",
-      { method: "POST", headers: { Authorization: "Key " + key } }
-    );
-    const text = await upstream.text();
-    if (!upstream.ok) {
-      return res
-        .status(upstream.status)
-        .json({ error: "pi_approve_failed", upstream_status: upstream.status, detail: shortDetail(text) });
-    }
-    return res.status(200).json({ ok: true });
+    uid = await verifyAccessToken(credentials.accessToken);
   } catch (err) {
     return res.status(502).json({ error: "pi_unreachable" });
   }
+  if (!uid) return res.status(401).json({ error: "invalid_access_token" });
+
+  const path = "/payments/" + encodeURIComponent(credentials.paymentId);
+  let payment;
+  try {
+    payment = await piRequest("GET", path, key);
+  } catch (err) {
+    return res.status(502).json({ error: "pi_unreachable" });
+  }
+  if (payment.status === 404) return res.status(404).json({ error: "payment_not_found" });
+  if (!payment.ok) {
+    return res.status(payment.status).json({
+      error: "pi_payment_lookup_failed",
+      upstream_status: payment.status,
+      detail: shortDetail(payment.text),
+    });
+  }
+
+  const problem = checkPayment(payment.data, uid);
+  if (problem) return res.status(problem.status).json({ error: problem.error });
+
+  let approved;
+  try {
+    approved = await piRequest("POST", path + "/approve", key);
+  } catch (err) {
+    return res.status(502).json({ error: "pi_unreachable" });
+  }
+  if (!approved.ok) {
+    return res.status(approved.status).json({
+      error: "pi_approve_failed",
+      upstream_status: approved.status,
+      detail: shortDetail(approved.text),
+    });
+  }
+
+  return res.status(200).json({
+    ok: true,
+    paymentId: credentials.paymentId,
+    action: payment.data.metadata.action,
+    amount: Number(payment.data.amount),
+  });
 };
