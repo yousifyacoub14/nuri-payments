@@ -26,7 +26,8 @@ so a retry after a dropped connection never charges twice.
    - `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (required for balances): the REST URL and
      REST token of a Redis database from upstash.com. Vercel's KV variable names
      (`KV_REST_API_URL` and `KV_REST_API_TOKEN`) are also read.
-3. Redeploy so the variables are picked up.
+3. Redeploy so the variables are picked up. A deployment keeps the environment it was built with, so
+   after changing these variables you need a new deployment (Deployments -> Redeploy, or push a commit).
 4. Check `https://<your-project>.vercel.app/api/health` returns `{"ok":true,"store":"up"}`.
    `store` is `"unconfigured"` when the Redis variables are missing and `"down"` when the store cannot be reached.
 
